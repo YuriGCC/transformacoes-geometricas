@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AV2 · Transformações Geométricas (Tema 1)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 20px; color: #1c1c1a; }
+  h1 { font-size: 20px; margin: 0 0 2px; }
+  .sub { color: #666; margin: 0 0 14px; font-size: 14px; }
+  .barra { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+  .params { display: none; gap: 8px; align-items: center; }
+  .params input[type=number] { width: 70px; }
+  .row { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 14px; }
+  canvas { border: 1px solid #999; max-width: 100%; background: repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 0 0/16px 16px; }
+  #info { margin-top: 14px; font-size: 14px; }
+  #info pre { background: #f2f2ee; padding: 10px 12px; border-radius: 8px; overflow-x: auto; margin: 6px 0; }
+  .ex { font-size: 13px; color: #555; }
+</style>
+</head>
+<body>
+
+<h1>Transformações geométricas 2D</h1>
+<p class="sub">Computação Gráfica e Processamento de Imagens · AV2 · Tema 1 · translação, rotação, escala e espelhamento</p>
+
+<div class="barra">
+  <input type="file" id="entrada" accept="image/*">
+
+  <select id="selTransf">
+    <option value="nenhuma">Nenhuma (cópia idêntica)</option>
+    <option value="translacao">Translação</option>
+    <option value="rotacao">Rotação</option>
+    <option value="escala">Escala</option>
+    <option value="espelhamento">Espelhamento</option>
+  </select>
+
+  <!-- Inputs de cada transformação: só o grupo da opção escolhida fica visível -->
+  <span class="params" id="params-translacao">
+    tx <input type="number" id="inpTx" value="50" step="1">
+    ty <input type="number" id="inpTy" value="30" step="1">
+  </span>
+  <span class="params" id="params-rotacao">
+    ângulo (°) <input type="number" id="inpAng" value="45" step="1">
+    centro x <input type="number" id="inpCx" value="0" step="1">
+    centro y <input type="number" id="inpCy" value="0" step="1">
+    <label><input type="checkbox" id="chkExpandir" checked> ampliar o canvas (não cortar)</label>
+  </span>
+  <span class="params" id="params-escala">
+    sx <input type="number" id="inpSx" value="1.5" step="0.1">
+    sy <input type="number" id="inpSy" value="1.5" step="0.1">
+  </span>
+  <span class="params" id="params-espelhamento">
+    eixo
+    <select id="selEixo">
+      <option value="horizontal">Horizontal (esquerda ↔ direita)</option>
+      <option value="vertical">Vertical (cima ↔ baixo)</option>
+      <option value="ambos">Ambos (origem)</option>
+    </select>
+  </span>
+
+  <button id="btnCopiar">Aplicar →</button>
+</div>
+
+<div class="row">
+  <div><p>Origem (imagem carregada)</p><canvas id="canvasOrigem"></canvas></div>
+  <div><p>Destino (resultado)</p><canvas id="canvasDestino"></canvas></div>
+</div>
+
+<div id="info"></div>
+
+<script>
+// =====================================================================
+// AV2 · Computação Gráfica e Processamento de Imagens
+// Tema 1: Transformações geométricas (translação, rotação, escala, espelhamento)
+// JavaScript puro, sem bibliotecas.
+//
+// Como funciona: a imagem é lida do canvas de origem em um ImageData
+// (vetor de bytes [R,G,B,A, R,G,B,A, ...]). Para cada pixel do DESTINO
+// calculamos de qual pixel da ORIGEM ele vem (mapeamento inverso) e
+// copiamos a cor. Assim nenhum pixel do resultado fica sem valor.
+// Índice do pixel (x, y) no vetor: (y * largura + x) * 4
+//
+// Eixos do canvas: x cresce para a direita e y cresce PARA BAIXO,
+// com a origem (0,0) no canto superior esquerdo.
+// =====================================================================
+
+const canvasOrigem  = document.getElementById('canvasOrigem');
+const canvasDestino = document.getElementById('canvasDestino');
+const ctxOrigem  = canvasOrigem.getContext('2d', { willReadFrequently: true });
+const ctxDestino = canvasDestino.getContext('2d');
+const $ = (id) => document.getElementById(id);
+
+// 1) Carrega a imagem escolhida no canvas de origem
+$('entrada').addEventListener('change', (e) => {
+  const arquivo = e.target.files[0];
+  if (!arquivo) return;
+
+  const img = new Image();
+  img.onload = () => {
+    canvasOrigem.width  = img.width;
+    canvasOrigem.height = img.height;
+    ctxOrigem.drawImage(img, 0, 0);
+    URL.revokeObjectURL(img.src);
+
+    // Centro da imagem como centro de rotação padrão
+    $('inpCx').value = Math.round((img.width  - 1) / 2);
+    $('inpCy').value = Math.round((img.height - 1) / 2);
+  };
+  img.src = URL.createObjectURL(arquivo);
+});
+
+// Copia um pixel RGBA do vetor "de" (posição i) para o vetor "para" (posição j)
+function copiarPixel(de, i, para, j) {
+  para[j]     = de[i];       // R
+  para[j + 1] = de[i + 1];   // G
+  para[j + 2] = de[i + 2];   // B
+  para[j + 3] = de[i + 3];   // A
+}
+
+// ---------------------------------------------------------------------
+// 2) As transformações. Cada uma recebe o ImageData da origem e devolve
+//    um ImageData novo, que será desenhado no canvas de destino.
+// ---------------------------------------------------------------------
+
+// Cópia sem alteração (ponto de partida)
+function copiaIdentica(origem) {
+  const w = origem.width, h = origem.height;
+  const destino = ctxDestino.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      copiarPixel(origem.data, i, destino.data, i);
+    }
+  }
+  return destino;
+}
+
+// TRANSLAÇÃO:  x' = x + tx ,  y' = y + ty
+function transladar(origem) {
+  const tx = parseInt($('inpTx').value) || 0;
+  const ty = parseInt($('inpTy').value) || 0;
+
+  const w = origem.width, h = origem.height;
+  const destino = ctxDestino.createImageData(w, h);   // começa transparente (0,0,0,0)
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      // Para cada pixel de origem (x, y), calcula onde ele cai no destino.
+      // Como y cresce para baixo, ty positivo desloca a imagem para baixo.
+      const xd = x + tx;
+      const yd = y + ty;
+
+      // O que sai da área do canvas é descartado.
+      if (xd < 0 || xd >= w || yd < 0 || yd >= h) continue;
+
+      copiarPixel(origem.data, (y * w + x) * 4, destino.data, (yd * w + xd) * 4);
+    }
+  }
+  return destino;
+}
+
+// ROTAÇÃO em torno de um centro (cx, cy):
+//   x' = cx + (x - cx)·cos θ − (y - cy)·sin θ
+//   y' = cy + (x - cx)·sin θ + (y - cy)·cos θ
+// Para não deixar buracos usamos o caminho inverso: para cada pixel do
+// destino aplicamos a rotação de −θ e buscamos a cor na origem.
+// Como o eixo y aponta para baixo, um ângulo positivo gira no sentido horário na tela.
+function rotacionar(origem) {
+  const graus = parseFloat($('inpAng').value) || 0;
+  const t = graus * Math.PI / 180;
+  const c = Math.cos(t), s = Math.sin(t);
+
+  const w = origem.width, h = origem.height;
+  let wD = w, hD = h;                // tamanho do destino
+  let cxO, cyO, cxD, cyD;            // centro na origem e no destino
+
+  if ($('chkExpandir').checked) {
+    // Canvas maior (caixa que contém a imagem girada), girando em torno do centro da imagem
+    // (arredonda a 6 casas antes do ceil: em 90° o cos vale 6e-17, e sem isso 240,00000000000001 viraria 241)
+    wD = Math.ceil(Math.round((Math.abs(w * c) + Math.abs(h * s)) * 1e6) / 1e6);
+    hD = Math.ceil(Math.round((Math.abs(w * s) + Math.abs(h * c)) * 1e6) / 1e6);
+    cxO = (w - 1) / 2;   cyO = (h - 1) / 2;
+    cxD = (wD - 1) / 2;  cyD = (hD - 1) / 2;
+  } else {
+    // Mesmo tamanho, girando em torno do centro informado (o que sai é cortado)
+    cxO = cxD = parseFloat($('inpCx').value) || 0;
+    cyO = cyD = parseFloat($('inpCy').value) || 0;
+  }
+
+  const destino = ctxDestino.createImageData(wD, hD);
+
+  for (let y = 0; y < hD; y++) {
+    for (let x = 0; x < wD; x++) {
+      const dx = x - cxD;            // posição do pixel de destino relativa ao centro
+      const dy = y - cyD;
+
+      // Rotação inversa (−θ) para achar o pixel de origem
+      const xo = Math.round(cxO + dx * c + dy * s);
+      const yo = Math.round(cyO - dx * s + dy * c);
+
+      if (xo < 0 || xo >= w || yo < 0 || yo >= h) continue;   // fora da imagem: fica transparente
+
+      copiarPixel(origem.data, (yo * w + xo) * 4, destino.data, (y * wD + x) * 4);
+    }
+  }
+  return destino;
+}
+
+// ESCALA:  x' = sx·x ,  y' = sy·y   (fator negativo também espelha)
+function escalar(origem) {
+  const escalaX = parseFloat($('inpSx').value) || 1;
+  const escalaY = parseFloat($('inpSy').value) || 1;
+
+  const wOrigem = origem.width;
+  const hOrigem = origem.height;
+
+  // Usa Math.abs() para garantir que largura e altura sejam sempre positivas
+  const wDestino = Math.max(1, Math.floor(wOrigem * Math.abs(escalaX)));
+  const hDestino = Math.max(1, Math.floor(hOrigem * Math.abs(escalaY)));
+
+  const destino = ctxDestino.createImageData(wDestino, hDestino);
+
+  for (let y = 0; y < hDestino; y++) {
+    for (let x = 0; x < wDestino; x++) {
+
+      // Caminho inverso: divide pelo módulo da escala (vizinho mais próximo)
+      let xOrigem = Math.floor(x / Math.abs(escalaX));
+      let yOrigem = Math.floor(y / Math.abs(escalaY));
+
+      // Se a escala for negativa, inverte a leitura (espelhamento)
+      if (escalaX < 0) xOrigem = (wOrigem - 1) - xOrigem;
+      if (escalaY < 0) yOrigem = (hOrigem - 1) - yOrigem;
+
+      // Garante que os índices nunca ultrapassem os limites da imagem
+      xOrigem = Math.max(0, Math.min(wOrigem - 1, xOrigem));
+      yOrigem = Math.max(0, Math.min(hOrigem - 1, yOrigem));
+
+      copiarPixel(origem.data, (yOrigem * wOrigem + xOrigem) * 4,
+                  destino.data, (y * wDestino + x) * 4);
+    }
+  }
+  return destino;
+}
+
+// ESPELHAMENTO:
+//   horizontal:  x' = (largura − 1) − x ,  y' = y
+//   vertical:    x' = x ,  y' = (altura − 1) − y
+//   ambos:       as duas inversões juntas (equivale a girar 180°)
+function espelhar(origem) {
+  const tipo = $('selEixo').value;
+  const w = origem.width, h = origem.height;
+  const destino = ctxDestino.createImageData(w, h);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const xo = (tipo === 'horizontal' || tipo === 'ambos') ? (w - 1) - x : x;
+      const yo = (tipo === 'vertical'   || tipo === 'ambos') ? (h - 1) - y : y;
+
+      copiarPixel(origem.data, (yo * w + xo) * 4, destino.data, (y * w + x) * 4);
+    }
+  }
+  return destino;
+}
+
+// Mapa do valor do dropdown para a função correspondente.
+const TRANSFORMACOES = {
+  nenhuma: copiaIdentica,
+  translacao: transladar,
+  rotacao: rotacionar,
+  escala: escalar,
+  espelhamento: espelhar,
+};
+
+// ---------------------------------------------------------------------
+// 3) Matriz homogênea 3×3 de cada transformação e exemplo numérico.
+//    [x']   [a b tx] [x]
+//    [y'] = [c d ty]·[y]      (coordenadas homogêneas)
+//    [1 ]   [0 0 1 ] [1]
+// ---------------------------------------------------------------------
+function matrizDaTransformacao(tipo, w, h, wD, hD) {
+  if (tipo === 'translacao') {
+    const tx = parseInt($('inpTx').value) || 0, ty = parseInt($('inpTy').value) || 0;
+    return { nome: 'Translação', M: [[1, 0, tx], [0, 1, ty], [0, 0, 1]] };
+  }
+  if (tipo === 'rotacao') {
+    const t = (parseFloat($('inpAng').value) || 0) * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+    // Centro de rotação: composição T(centro) · R(θ) · T(−centro)
+    let cxO, cyO, cxD, cyD;
+    if ($('chkExpandir').checked) { cxO = (w - 1) / 2; cyO = (h - 1) / 2; cxD = (wD - 1) / 2; cyD = (hD - 1) / 2; }
+    else { cxO = cxD = parseFloat($('inpCx').value) || 0; cyO = cyD = parseFloat($('inpCy').value) || 0; }
+    return { nome: 'Rotação', M: [[c, -s, cxD - c * cxO + s * cyO], [s, c, cyD - s * cxO - c * cyO], [0, 0, 1]] };
+  }
+  if (tipo === 'escala') {
+    const sx = parseFloat($('inpSx').value) || 1, sy = parseFloat($('inpSy').value) || 1;
+    return { nome: 'Escala', M: [[sx, 0, sx < 0 ? wD - 1 : 0], [0, sy, sy < 0 ? hD - 1 : 0], [0, 0, 1]] };
+  }
+  if (tipo === 'espelhamento') {
+    const e = $('selEixo').value, H = e === 'horizontal' || e === 'ambos', V = e === 'vertical' || e === 'ambos';
+    return { nome: 'Espelhamento ' + e, M: [[H ? -1 : 1, 0, H ? w - 1 : 0], [0, V ? -1 : 1, V ? h - 1 : 0], [0, 0, 1]] };
+  }
+  return { nome: 'Identidade', M: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] };
+}
+
+const nf = (v) => String(Math.round(v * 1000) / 1000);
+
+function mostrarInfo(tipo, origem, resultado) {
+  const { nome, M } = matrizDaTransformacao(tipo, origem.width, origem.height, resultado.width, resultado.height);
+  const x = 100, y = 50;   // pixel de exemplo
+  const xl = M[0][0] * x + M[0][1] * y + M[0][2];
+  const yl = M[1][0] * x + M[1][1] * y + M[1][2];
+  const linha = (r) => '│ ' + r.map((v) => nf(v).padStart(8)).join(' ') + ' │';
+
+  $('info').innerHTML =
+    `<b>${nome}</b> · origem ${origem.width}×${origem.height} → destino ${resultado.width}×${resultado.height}` +
+    `<pre>Matriz homogênea 3×3\n${M.map(linha).join('\n')}</pre>` +
+    `<pre>Exemplo com o pixel (x, y) = (${x}, ${y})\n` +
+    `x' = ${nf(M[0][0])}·${x} + ${nf(M[0][1])}·${y} + ${nf(M[0][2])} = ${nf(xl)}\n` +
+    `y' = ${nf(M[1][0])}·${x} + ${nf(M[1][1])}·${y} + ${nf(M[1][2])} = ${nf(yl)}\n` +
+    `→ vai para (${Math.round(xl)}, ${Math.round(yl)})</pre>`;
+}
+
+// 4) Copia os pixels do canvas de origem, aplica a transformação escolhida
+//    e desenha o resultado no canvas de destino.
+function copiarPixels() {
+  const w = canvasOrigem.width, h = canvasOrigem.height;
+  if (!w || !h) return;
+
+  const origem = ctxOrigem.getImageData(0, 0, w, h);
+  const tipo = $('selTransf').value;
+  const resultado = TRANSFORMACOES[tipo](origem);
+
+  canvasDestino.width  = resultado.width;
+  canvasDestino.height = resultado.height;
+  ctxDestino.putImageData(resultado, 0, 0);
+
+  mostrarInfo(tipo, origem, resultado);
+}
+
+$('btnCopiar').addEventListener('click', copiarPixels);
+
+// 5) Mostra só os inputs da transformação escolhida no dropdown.
+function atualizarParametros() {
+  const escolhida = $('selTransf').value;
+  document.querySelectorAll('.params').forEach((el) => {
+    el.style.display = (el.id === 'params-' + escolhida) ? 'inline-flex' : 'none';
+  });
+}
+$('selTransf').addEventListener('change', atualizarParametros);
+atualizarParametros();
+
+</script>
+</body>
+</html>
